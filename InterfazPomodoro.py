@@ -28,6 +28,7 @@ class InterfazPomodoro:
         self.ventana.title("Sistema de Gestion de Tiempo Pomodoro")
         self.ventana.geometry("820x745")
         self.ventana.resizable(False, False)
+        self.poner_icono()
 
         self.materias = []      # lista de objetos Materia
         self.medidor = None     # el Temporizador o Cronometro que se esta usando
@@ -57,6 +58,19 @@ class InterfazPomodoro:
     # ------------------------------------------------------------------
     # construccion de la ventana
     # ------------------------------------------------------------------
+
+    def poner_icono(self):
+        # icono propio: un tomate (pomodoro) con las manecillas de un reloj
+        # se busca junto a este archivo para que funcione aunque se ejecute desde otra carpeta
+        carpeta = os.path.dirname(os.path.abspath(__file__))
+        try:
+            if os.name == "nt":
+                # en Windows el .ico trae varios tamanos y se ve mejor en la barra de tareas
+                self.ventana.iconbitmap(default=os.path.join(carpeta, "icono_pomodoro.ico"))
+            self.icono = tk.PhotoImage(file=os.path.join(carpeta, "icono_pomodoro.png"))
+            self.ventana.iconphoto(True, self.icono)  # True: tambien para las ventanas secundarias
+        except tk.TclError:
+            print("No se encontro el icono, se deja el de tkinter")
 
     def crear_menu(self):
         # BARRA DE MENU

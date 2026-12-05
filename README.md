@@ -1,5 +1,7 @@
 # Sistema de Gestion de Tiempo Pomodoro
 
+<img src="icono_pomodoro.png" width="96" alt="Icono de la aplicacion">
+
 Proyecto de Programacion II (Python) - Ingenieria Electronica, UTP  
 Hector Danilo Alvarez Arenas
 
@@ -66,6 +68,9 @@ Menu, messagebox, filedialog (abrir otro Excel y guardar copia), `.bind()` (ataj
 
 Elemento extra: **ttk.Progressbar**, muestra cuanto va del bloque actual y el avance de la meta diaria
 de cada materia.
+
+Icono propio (`icono_pomodoro.png` y `icono_pomodoro.ico`): un tomate con las manecillas de un reloj, en estilo
+minimalista. Se pone con `iconphoto` en la ventana principal y en las ventanas secundarias.
 
 ### Atajos
 
