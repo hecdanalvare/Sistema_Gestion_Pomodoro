@@ -3,6 +3,8 @@
 # Esta clase no toca el Excel directamente, para eso llama al GestorExcel (backend)
 
 import os
+import time
+import queue
 import tkinter as tk
 from tkinter import ttk
 from tkinter import messagebox
@@ -14,16 +16,17 @@ from Cronometro import Cronometro
 class InterfazPomodoro:
     colores = {"Estudio": "#c0392b", "Descanso": "#27ae60", "Descanso largo": "#16a085", "Libre": "#2c6fbb"}
 
-    def __init__(self, ventana, sesion, configuracion, historial, gestor, estadisticas):
+    def __init__(self, ventana, sesion, configuracion, historial, gestor, estadisticas, conexion=None):
         self.ventana = ventana
         self.sesion = sesion
         self.configuracion = configuracion
         self.historial = historial
         self.gestor = gestor
         self.estadisticas = estadisticas
+        self.conexion = conexion  # ConexionWokwi (MQTT), parcial final
 
         self.ventana.title("Sistema de Gestion de Tiempo Pomodoro")
-        self.ventana.geometry("820x700")
+        self.ventana.geometry("820x745")
         self.ventana.resizable(False, False)
 
         self.materias = []      # lista de objetos Materia
@@ -31,8 +34,14 @@ class InterfazPomodoro:
         self.en_marcha = False
         self.id_after = None    # para poder cancelar el .after() cuando se pausa
 
+        self.luz_encendida = False   # como esta el LED de "no molestar" en Wokwi
+        self.ultimo_reloj = None     # lo ultimo que se mando a la pantalla de Wokwi
+        self.ultimo_envio = 0
+        self.avisos = queue.Queue()  # aqui quedan los mensajes que llegan de Wokwi
+
         self.crear_menu()
         self.crear_zona_reloj()
+        self.crear_zona_wokwi()
         self.crear_zona_opciones()
         self.crear_zona_historial()
 
@@ -43,6 +52,7 @@ class InterfazPomodoro:
         self.cargar_datos()
         self.cargar_tabla()
         self.actualizar_pantalla()
+        self.iniciar_conexion()
 
     # ------------------------------------------------------------------
     # construccion de la ventana
@@ -111,6 +121,36 @@ class InterfazPomodoro:
         self.boton_reiniciar = tk.Button(self.marco_botones, text="Reiniciar", width=12, font=("Arial", 11),
                                          command=self.reiniciar)
         self.boton_reiniciar.grid(row=0, column=2, padx=5)
+
+    def crear_zona_wokwi(self):
+        # PARCIAL FINAL: controles del reloj fisico que esta en Wokwi (se manda todo por MQTT)
+        self.marco_wokwi = tk.Frame(self.marco_reloj, relief="groove", borderwidth=2, padx=10, pady=6)
+        self.marco_wokwi.pack(fill="x", pady=(0, 5))
+
+        tk.Label(self.marco_wokwi, text="Reloj fisico (Wokwi)", font=("Arial", 11, "bold")).grid(row=0, column=0,
+                                                                                                 sticky="w")
+        self.etiqueta_mqtt = tk.Label(self.marco_wokwi, text="MQTT: conectando...", fg="gray")
+        self.etiqueta_mqtt.grid(row=0, column=1, columnspan=2, sticky="e")
+
+        # boton 1: LED rojo de "no molestar"
+        self.boton_luz = tk.Button(self.marco_wokwi, text="Luz no molestar: OFF", width=19,
+                                   command=self.cambiar_luz_wokwi)
+        self.boton_luz.grid(row=1, column=0, pady=4, sticky="w")
+        # boton 2: buzzer
+        tk.Button(self.marco_wokwi, text="Probar alarma", width=13,
+                  command=self.probar_alarma_wokwi).grid(row=1, column=1, pady=4, padx=4)
+        self.sincronizar = tk.BooleanVar(value=True)
+        tk.Checkbutton(self.marco_wokwi, text="Sincronizar", variable=self.sincronizar,
+                       command=self.cambio_sincronizar).grid(row=1, column=2, sticky="w")
+
+        # boton 3: mensaje para la pantalla OLED
+        self.entrada_mensaje = tk.Entry(self.marco_wokwi, width=25)
+        self.entrada_mensaje.grid(row=2, column=0, sticky="w")
+        tk.Button(self.marco_wokwi, text="Enviar a la pantalla", width=16,
+                  command=self.enviar_mensaje_wokwi).grid(row=2, column=1, columnspan=2, padx=4, sticky="w")
+
+        self.etiqueta_respuesta = tk.Label(self.marco_wokwi, text="Respuesta del reloj: -", fg="gray")
+        self.etiqueta_respuesta.grid(row=3, column=0, columnspan=3, sticky="w", pady=(4, 0))
 
     def crear_zona_opciones(self):
         self.marco_opciones = tk.Frame(self.ventana, padx=15, pady=15, relief="groove", borderwidth=2)
@@ -212,6 +252,7 @@ class InterfazPomodoro:
         self.tabla.bind("<Double-1>", self.atajo_editar)
         self.tabla.bind("<Delete>", self.atajo_eliminar)
         self.lista_materias.bind("<<ComboboxSelected>>", self.materia_cambiada)
+        self.entrada_mensaje.bind("<Return>", self.atajo_enviar_mensaje)
 
     def atajo_iniciar(self, evento):
         # si esta escribiendo en un Entry, el espacio es para el texto, no para el reloj
@@ -222,6 +263,9 @@ class InterfazPomodoro:
 
     def atajo_agregar_materia(self, evento):
         self.agregar_materia()
+
+    def atajo_enviar_mensaje(self, evento):
+        self.enviar_mensaje_wokwi()
 
     def atajo_editar(self, evento):
         # solo si el doble clic fue sobre una fila (no sobre el encabezado)
@@ -239,6 +283,7 @@ class InterfazPomodoro:
     def mostrar_atajos(self):
         messagebox.showinfo("Atajos de teclado", "Barra espaciadora: iniciar / pausar\n"
                                                  "Enter (en Nueva materia): agregar materia\n"
+                                                 "Enter (en el mensaje de Wokwi): enviarlo a la pantalla\n"
                                                  "Doble clic en una sesion: editarla\n"
                                                  "Suprimir (con una sesion seleccionada): eliminarla\n"
                                                  "Escape: cerrar una ventana secundaria")
@@ -450,16 +495,20 @@ class InterfazPomodoro:
 
     def acerca_de(self):
         messagebox.showinfo("Acerca de", "Sistema de Gestion de Tiempo Pomodoro\n"
-                                         "Programacion II - Parcial 3\n"
+                                         "Programacion II - Parcial final\n"
                                          "Hector Danilo Alvarez Arenas\n\n"
                                          "Bloques de 25 min de estudio y 5 de descanso.\n"
-                                         "Cada 4 pomodoros hay un descanso largo.")
+                                         "Cada 4 pomodoros hay un descanso largo.\n"
+                                         "El reloj fisico (ESP32 en Wokwi) se controla por MQTT.")
 
     def salir(self):
         if self.en_marcha:
             if not messagebox.askyesno("Salir", "Hay un bloque corriendo y no se va a guardar. Salir igual?"):
                 return
             self.pausar()  # se cancela el .after() pendiente antes de cerrar
+        if self.conexion is not None:
+            self.enviar_a_wokwi(self.conexion.cambiar_luz, "OFF", mostrar_error=False)
+            self.conexion.desconectar()
         self.ventana.destroy()
 
     # ------------------------------------------------------------------
@@ -645,6 +694,8 @@ class InterfazPomodoro:
         self.medidor = self.obtener_medidor()
         self.en_marcha = True
         self.boton_iniciar.config(text="Pausar")
+        self.luz_automatica()
+        self.sincronizar_wokwi(forzar=True)
         self.id_after = self.ventana.after(self.configuracion.consultar_espera_ms(), self.contar)
 
     def contar(self):
@@ -664,6 +715,8 @@ class InterfazPomodoro:
             self.ventana.after_cancel(self.id_after)
             self.id_after = None
         self.boton_iniciar.config(text="Continuar")
+        self.luz_automatica()
+        self.sincronizar_wokwi(forzar=True)
 
     def detener(self):
         self.pausar()
@@ -676,6 +729,9 @@ class InterfazPomodoro:
 
     def finalizar_bloque(self):
         self.detener()
+        if self.sincronizar.get():
+            # el buzzer de Wokwi avisa que se acabo el bloque
+            self.enviar_a_wokwi(self.conexion.sonar_alarma if self.conexion else None, 3, mostrar_error=False)
         if self.modo.get() == "Pomodoro":
             sesion = self.sesion.terminar_bloque()
             self.guardar_en_excel(sesion)
@@ -767,3 +823,112 @@ class InterfazPomodoro:
         self.etiqueta_info.config(text=f"Materia: {self.materia.get()}   |   "
                                        f"Pomodoros hoy: {self.estadisticas.pomodoros_de_hoy()}   |   "
                                        f"Estudio hoy: {self.estadisticas.minutos_de_hoy()} min")
+        self.sincronizar_wokwi()
+
+    # ------------------------------------------------------------------
+    # PARCIAL FINAL: reloj fisico en Wokwi (MQTT)
+    # ------------------------------------------------------------------
+
+    def iniciar_conexion(self):
+        if self.conexion is None:
+            self.etiqueta_mqtt.config(text="MQTT: sin conexion", fg="gray")
+            return
+        self.conexion.configurar_avisos(self.aviso_mqtt)
+        self.conexion.conectar()
+        self.revisar_avisos()
+
+    def aviso_mqtt(self, tipo, texto):
+        # esto llega desde el hilo de MQTT, no desde la ventana. tkinter no se debe tocar
+        # desde otro hilo, entonces el aviso se guarda en una cola y la ventana lo saca despues
+        self.avisos.put((tipo, texto))
+
+    def revisar_avisos(self):
+        # cada 200 ms la ventana revisa si llego algo de Wokwi (con .after, como el reloj)
+        while not self.avisos.empty():
+            tipo, texto = self.avisos.get()
+            self.mostrar_aviso_mqtt(tipo, texto)
+        self.ventana.after(200, self.revisar_avisos)
+
+    def mostrar_aviso_mqtt(self, tipo, texto):
+        if tipo == "conexion":
+            if self.conexion.consultar_conectado():
+                self.etiqueta_mqtt.config(text="MQTT: conectado", fg="#27ae60")
+                self.sincronizar_wokwi(forzar=True)
+            else:
+                self.etiqueta_mqtt.config(text="MQTT: " + texto, fg="#c0392b")
+        else:
+            self.etiqueta_respuesta.config(text="Respuesta del reloj: " + texto, fg="black")
+
+    def enviar_a_wokwi(self, accion, *datos, mostrar_error=True):
+        # devuelve True si el comando salio para el broker
+        if accion is None:
+            if mostrar_error:
+                messagebox.showwarning("Reloj fisico", "El programa se abrio sin la conexion con Wokwi")
+            return False
+        try:
+            accion(*datos)
+            return True
+        except ConnectionError as error:
+            if mostrar_error:
+                messagebox.showwarning("Reloj fisico", f"{error}.\nRevise el internet y que la simulacion "
+                                                       "de Wokwi este corriendo")
+        except ValueError as error:
+            if mostrar_error:
+                messagebox.showerror("Dato no valido", str(error))
+        return False
+
+    def cambiar_luz_wokwi(self):
+        nueva = not self.luz_encendida
+        if nueva:
+            modo = "ESTUDIO"
+        else:
+            modo = "OFF"
+        if self.enviar_a_wokwi(self.conexion.cambiar_luz if self.conexion else None, modo):
+            self.mostrar_luz(nueva)
+
+    def mostrar_luz(self, encendida):
+        self.luz_encendida = encendida
+        if encendida:
+            self.boton_luz.config(text="Luz no molestar: ON", fg="#c0392b")
+        else:
+            self.boton_luz.config(text="Luz no molestar: OFF", fg="black")
+
+    def luz_automatica(self):
+        # mientras se estudia: rojo (no molestar); en descanso: verde; en pausa: apagada
+        if self.conexion is None or not self.sincronizar.get():
+            return
+        if not self.en_marcha:
+            modo = "OFF"
+        elif self.modo.get() == "Pomodoro" and self.sesion.consultar_estado_actual() != "Estudio":
+            modo = "DESCANSO"
+        else:
+            modo = "ESTUDIO"
+        if self.enviar_a_wokwi(self.conexion.cambiar_luz, modo, mostrar_error=False):
+            self.mostrar_luz(modo == "ESTUDIO")
+
+    def probar_alarma_wokwi(self):
+        self.enviar_a_wokwi(self.conexion.sonar_alarma if self.conexion else None, 3)
+
+    def enviar_mensaje_wokwi(self):
+        if self.enviar_a_wokwi(self.conexion.enviar_mensaje if self.conexion else None,
+                               self.entrada_mensaje.get()):
+            self.entrada_mensaje.delete(0, tk.END)
+
+    def cambio_sincronizar(self):
+        if self.sincronizar.get():
+            self.luz_automatica()
+            self.sincronizar_wokwi(forzar=True)
+
+    def sincronizar_wokwi(self, forzar=False):
+        # manda el reloj a la pantalla OLED, maximo una vez por segundo (en modo demo el reloj
+        # cambia 60 veces por segundo y no tiene sentido llenar el broker de mensajes)
+        if self.conexion is None or not self.sincronizar.get() or not self.conexion.consultar_conectado():
+            return
+        datos = (self.etiqueta_estado.cget("text"), self.etiqueta_reloj.cget("text"), self.materia.get(),
+                 self.en_marcha)
+        ahora = time.monotonic()
+        if not forzar and (datos == self.ultimo_reloj or ahora - self.ultimo_envio < 1):
+            return
+        if self.enviar_a_wokwi(self.conexion.mostrar_reloj, *datos, mostrar_error=False):
+            self.ultimo_reloj = datos
+            self.ultimo_envio = ahora

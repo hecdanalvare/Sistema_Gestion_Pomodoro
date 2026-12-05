@@ -7,6 +7,7 @@ from HistorialSesiones import HistorialSesiones
 from SesionPomodoro import SesionPomodoro
 from Estadisticas import Estadisticas
 from GestorExcel import GestorExcel
+from ConexionWokwi import ConexionWokwi
 from InterfazPomodoro import InterfazPomodoro
 
 ventana = tk.Tk()
@@ -16,6 +17,7 @@ configuracion = ConfiguracionPomodoro(25, 5)
 historial = HistorialSesiones()
 sesion = SesionPomodoro(configuracion, historial)
 estadisticas = Estadisticas(historial)
+conexion = ConexionWokwi("utp_pomodoro_hecdanalvare")
 
-aplicacion = InterfazPomodoro(ventana, sesion, configuracion, historial, gestor, estadisticas)
+aplicacion = InterfazPomodoro(ventana, sesion, configuracion, historial, gestor, estadisticas, conexion)
 ventana.mainloop()
